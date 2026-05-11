@@ -1,0 +1,17 @@
+{
+  "name": "vauto-acquire-backend",
+  "version": "1.0.0",
+  "description": "Simulated tool backend for the vAuto Acquire AIR Pro voice agent. Implements every tool referenced in the agent's skills (vinsolutions, xtime, vauto, kbb, manheim, dealertrack, dealercom, honda, salescal, bdc, twilio, slack) with deterministic synthetic responses. Designed for one-click deployment to render.com.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  },
+  "license": "MIT"
+}

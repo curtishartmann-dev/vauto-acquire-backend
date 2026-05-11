@@ -1,0 +1,796 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "vAuto Acquire — Tool Backend",
+    "version": "1.0.0",
+    "summary": "Tool API surface for the vAuto Acquire AIR Pro voice agent.",
+    "description": "Implements every external tool the agent calls across its skills (vinsolutions, xtime, vauto, kbb, manheim, dealertrack, dealercom, honda, salescal, bdc, twilio, slack). Responses are synthetic but deterministic: the same VIN or phone number always returns the same answer. State for created entities (leads, appointments, tasks) is held in process memory and resets on restart.",
+    "contact": { "name": "Heritage Motors AI Ops", "email": "ai-ops@heritagemotors.example" },
+    "license": { "name": "MIT" }
+  },
+  "servers": [
+    { "url": "https://vauto-acquire-backend.onrender.com", "description": "Render production" },
+    { "url": "http://localhost:8080", "description": "Local development" }
+  ],
+  "tags": [
+    { "name": "vinsolutions", "description": "Customer + lead CRM" },
+    { "name": "xtime",        "description": "Service drive scheduling" },
+    { "name": "vauto",        "description": "Acquisition intelligence + inventory match" },
+    { "name": "kbb",          "description": "Pricing + Instant Cash Offer" },
+    { "name": "manheim",      "description": "Wholesale pricing" },
+    { "name": "dealertrack",  "description": "F&I + payoff" },
+    { "name": "dealercom",    "description": "Web inventory feed" },
+    { "name": "honda",        "description": "OEM offers" },
+    { "name": "salescal",     "description": "Sales appointment calendar" },
+    { "name": "routing",      "description": "Sales-rep routing" },
+    { "name": "bdc",          "description": "Business Development Center" },
+    { "name": "messaging",    "description": "Twilio SMS + Slack" },
+    { "name": "ops",          "description": "Health + state inspection" }
+  ],
+
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": ["ops"], "operationId": "health",
+        "summary": "Health check",
+        "responses": { "200": { "description": "OK", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Health" } } } } }
+      }
+    },
+
+    "/vinsolutions/customers/lookup-by-phone": {
+      "post": {
+        "tags": ["vinsolutions"], "operationId": "vinsolutions_lookup_customer_by_phone",
+        "summary": "Look up a customer by phone number",
+        "description": "Returns the customer record + vehicles on file. Used at the start of every inbound call to identify the caller.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["phone"],
+          "properties": { "phone": { "type": "string", "example": "+14045550142" } }
+        } } } },
+        "responses": { "200": { "description": "Customer + vehicles on file", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CustomerLookup" } } } } }
+      }
+    },
+
+    "/vinsolutions/leads": {
+      "post": {
+        "tags": ["vinsolutions"], "operationId": "vinsolutions_create_or_update_lead",
+        "summary": "Upsert a lead",
+        "description": "Creates a new lead, or updates an existing one if `leadId` is provided. Used to persist captured contact info, interest, and wants profile.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LeadUpsert" } } } },
+        "responses": { "200": { "description": "Lead", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lead" } } } } }
+      }
+    },
+
+    "/vinsolutions/leads/{leadId}/call-summary": {
+      "post": {
+        "tags": ["vinsolutions"], "operationId": "vinsolutions_attach_call_summary",
+        "summary": "Attach a call summary to a lead",
+        "parameters": [{ "$ref": "#/components/parameters/LeadId" }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["summary"],
+          "properties": {
+            "summary": { "type": "string", "description": "Concise summary of the call." },
+            "durationSec": { "type": "integer", "minimum": 0 },
+            "outcome": { "type": "string", "enum": ["booked", "callback", "transferred", "no-action"] }
+          }
+        } } } },
+        "responses": { "200": { "description": "Attached", "content": { "application/json": { "schema": { "type": "object", "properties": { "ok": { "type": "boolean" }, "attached": { "$ref": "#/components/schemas/CallSummaryEntry" } } } } } } }
+      }
+    },
+
+    "/vinsolutions/leads/{leadId}/note": {
+      "post": {
+        "tags": ["vinsolutions"], "operationId": "vinsolutions_add_note",
+        "summary": "Add a free-text note to a lead",
+        "parameters": [{ "$ref": "#/components/parameters/LeadId" }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["note"],
+          "properties": { "note": { "type": "string" }, "author": { "type": "string", "default": "voice-agent" } }
+        } } } },
+        "responses": { "200": { "description": "Note added", "content": { "application/json": { "schema": { "type": "object", "properties": { "ok": { "type": "boolean" }, "note": { "$ref": "#/components/schemas/NoteEntry" } } } } } } }
+      }
+    },
+
+    "/vinsolutions/leads/{leadId}/notify-user": {
+      "post": {
+        "tags": ["vinsolutions"], "operationId": "vinsolutions_notify_user",
+        "summary": "Notify a dealer user (UCM, sales manager, etc.) about a lead",
+        "parameters": [{ "$ref": "#/components/parameters/LeadId" }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object",
+          "properties": {
+            "recipientRole": { "type": "string", "enum": ["UCM","SalesManager","ServiceDirector","BDC","FloorManager","GM"], "default": "UCM" },
+            "recipientId": { "type": "string", "nullable": true },
+            "message": { "type": "string" },
+            "urgency": { "type": "string", "enum": ["low", "normal", "high"], "default": "normal" }
+          }
+        } } } },
+        "responses": { "200": { "description": "Notification sent", "content": { "application/json": { "schema": { "type": "object", "properties": { "ok": { "type": "boolean" }, "notification": { "$ref": "#/components/schemas/NotificationEntry" } } } } } } }
+      }
+    },
+
+    "/vinsolutions/leads/{leadId}/inventory-alert": {
+      "post": {
+        "tags": ["vinsolutions"], "operationId": "vinsolutions_set_inventory_alert",
+        "summary": "Create a New-Match inventory alert for a lead",
+        "parameters": [{ "$ref": "#/components/parameters/LeadId" }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object",
+          "properties": {
+            "criteria": { "type": "object", "additionalProperties": true, "description": "Free-form match criteria (make, model, trim, priceMax, etc.)" },
+            "channel": { "type": "string", "enum": ["sms", "email"], "default": "sms" }
+          }
+        } } } },
+        "responses": { "200": { "description": "Alert", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/InventoryAlert" } } } } }
+      }
+    },
+
+    "/vinsolutions/leads/{leadId}/qualify": {
+      "post": {
+        "tags": ["vinsolutions"], "operationId": "vinsolutions_qualify_lead",
+        "summary": "Score and segment a lead (Hot / Warm / Cool)",
+        "parameters": [{ "$ref": "#/components/parameters/LeadId" }],
+        "requestBody": { "required": false, "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": { "200": { "description": "Qualification", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Qualification" } } } } }
+      }
+    },
+
+    "/xtime/services/recommended": {
+      "post": {
+        "tags": ["xtime"], "operationId": "xtime_get_recommended_services_for_vin",
+        "summary": "Get manufacturer-recommended next services for a VIN",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["vin"], "properties": { "vin": { "type": "string" } }
+        } } } },
+        "responses": { "200": { "description": "Recommended services", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RecommendedServices" } } } } }
+      }
+    },
+
+    "/xtime/slots/search": {
+      "post": {
+        "tags": ["xtime"], "operationId": "xtime_search_available_slots",
+        "summary": "Search available service appointment slots",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object",
+          "properties": {
+            "serviceType": { "type": "string", "example": "scheduled-maintenance" },
+            "preferredWindow": { "type": "string", "enum": ["morning", "afternoon", "any"], "default": "any" },
+            "vin": { "type": "string" },
+            "evCertifiedOnly": { "type": "boolean", "default": false }
+          }
+        } } } },
+        "responses": { "200": { "description": "Slots", "content": { "application/json": { "schema": { "type": "object", "properties": { "slots": { "type": "array", "items": { "$ref": "#/components/schemas/ServiceSlot" } }, "totalFound": { "type": "integer" } } } } } } }
+      }
+    },
+
+    "/xtime/appointments": {
+      "post": {
+        "tags": ["xtime"], "operationId": "xtime_create_appointment",
+        "summary": "Create a service appointment",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceApptCreate" } } } },
+        "responses": { "200": { "description": "Appointment", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceAppt" } } } } }
+      }
+    },
+
+    "/xtime/appointments/{apptId}/loaner": {
+      "post": {
+        "tags": ["xtime"], "operationId": "xtime_reserve_loaner_if_available",
+        "summary": "Try to reserve a loaner vehicle for a service appointment",
+        "parameters": [{ "$ref": "#/components/parameters/ApptId" }],
+        "responses": {
+          "200": { "description": "Loaner result", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LoanerResult" } } } },
+          "404": { "description": "Appointment not found" }
+        }
+      }
+    },
+
+    "/xtime/appointments/{apptId}/addon-appraisal": {
+      "post": {
+        "tags": ["xtime"], "operationId": "xtime_attach_addon_appraisal",
+        "summary": "Attach a 30-minute trade-in appraisal to an existing service appointment",
+        "parameters": [{ "$ref": "#/components/parameters/ApptId" }],
+        "responses": {
+          "200": { "description": "Attached", "content": { "application/json": { "schema": { "type": "object", "properties": { "ok": { "type": "boolean" }, "apptId": { "type": "string" }, "appraisalSlot": { "type": "object" } } } } } },
+          "404": { "description": "Appointment not found" }
+        }
+      }
+    },
+
+    "/xtime/appraisals": {
+      "post": {
+        "tags": ["xtime"], "operationId": "xtime_book_appraisal_slot",
+        "summary": "Book a standalone in-person appraisal slot",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object",
+          "properties": {
+            "vin": { "type": "string" },
+            "customerId": { "type": "string", "nullable": true },
+            "customerPhone": { "type": "string" },
+            "customerName": { "type": "string" },
+            "preferredWindow": { "type": "string", "enum": ["morning", "afternoon", "any"], "default": "any" }
+          }
+        } } } },
+        "responses": { "200": { "description": "Appraisal slot", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AppraisalSlot" } } } } }
+      }
+    },
+
+    "/vauto/acquire-score": {
+      "post": {
+        "tags": ["vauto"], "operationId": "vauto_get_acquisition_score",
+        "summary": "Score a VIN for service-lane acquisition (Hot / Warm / Pass / Wholesale-flip)",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["vin"], "properties": { "vin": { "type": "string" } }
+        } } } },
+        "responses": { "200": { "description": "Acquisition score", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AcquireScore" } } } } }
+      }
+    },
+
+    "/vauto/live-market": {
+      "post": {
+        "tags": ["vauto"], "operationId": "vauto_live_market_view",
+        "summary": "Get live retail market signal for a make/model/trim in a ZIP",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object",
+          "properties": {
+            "make": { "type": "string" }, "model": { "type": "string" }, "trim": { "type": "string" }, "zip": { "type": "string", "default": "30062" }
+          }
+        } } } },
+        "responses": { "200": { "description": "Market view", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LiveMarket" } } } } }
+      }
+    },
+
+    "/vauto/provision-gap": {
+      "post": {
+        "tags": ["vauto"], "operationId": "vauto_provision_gap_analysis",
+        "summary": "Get the dealer's top stocking gaps from Provision",
+        "requestBody": { "required": false, "content": { "application/json": { "schema": {
+          "type": "object", "properties": { "rooftopId": { "type": "string", "default": "ROOFTOP-1" } }
+        } } } },
+        "responses": { "200": { "description": "Provision gaps", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ProvisionGaps" } } } } }
+      }
+    },
+
+    "/vauto/inventory/match": {
+      "post": {
+        "tags": ["vauto"], "operationId": "vauto_live_market_match",
+        "summary": "Match a wants profile to live local inventory",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object",
+          "properties": { "wantsProfile": { "$ref": "#/components/schemas/WantsProfile" } }
+        } } } },
+        "responses": { "200": { "description": "Inventory matches", "content": { "application/json": { "schema": { "type": "object", "properties": { "matches": { "type": "array", "items": { "$ref": "#/components/schemas/InventoryMatch" } }, "totalCount": { "type": "integer" } } } } } } }
+      }
+    },
+
+    "/kbb/ico": {
+      "post": {
+        "tags": ["kbb"], "operationId": "kbb_instant_cash_offer",
+        "summary": "Generate a KBB Instant Cash Offer for a VIN",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["vin"],
+          "properties": {
+            "vin": { "type": "string" },
+            "mileage": { "type": "integer" },
+            "conditionGrade": { "type": "string", "enum": ["excellent", "good", "fair", "poor"], "default": "good" },
+            "zip": { "type": "string", "default": "30062" }
+          }
+        } } } },
+        "responses": { "200": { "description": "ICO result (eligible or not)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ICOResult" } } } } }
+      }
+    },
+
+    "/kbb/ico/sms": {
+      "post": {
+        "tags": ["kbb"], "operationId": "kbb_send_ico_offer_sms",
+        "summary": "Send a redeemable KBB ICO link by SMS",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["offerNumber", "customerPhone"],
+          "properties": {
+            "offerNumber": { "type": "string" },
+            "customerPhone": { "type": "string" },
+            "customerName": { "type": "string" }
+          }
+        } } } },
+        "responses": { "200": { "description": "SMS sent", "content": { "application/json": { "schema": { "type": "object", "properties": { "ok": { "type": "boolean" }, "sentTo": { "type": "string" }, "link": { "type": "string" } } } } } } }
+      }
+    },
+
+    "/manheim/mmr": {
+      "post": {
+        "tags": ["manheim"], "operationId": "manheim_get_mmr",
+        "summary": "Get Manheim Market Report (MMR) for a VIN",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["vin"],
+          "properties": { "vin": { "type": "string" }, "radiusMiles": { "type": "integer", "default": 200 } }
+        } } } },
+        "responses": { "200": { "description": "MMR", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/MMRResult" } } } } }
+      }
+    },
+
+    "/dealertrack/payoff": {
+      "post": {
+        "tags": ["dealertrack"], "operationId": "dealertrack_payoff_lookup",
+        "summary": "Look up loan payoff for a VIN",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["vin"],
+          "properties": {
+            "vin": { "type": "string" },
+            "lienholderName": { "type": "string" },
+            "lastFourLoan": { "type": "string" }
+          }
+        } } } },
+        "responses": { "200": { "description": "Payoff", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/PayoffResult" } } } } }
+      }
+    },
+
+    "/dealercom/inventory/search": {
+      "post": {
+        "tags": ["dealercom"], "operationId": "dealercom_inventory_search",
+        "summary": "Search the dealership's live web inventory",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object",
+          "properties": {
+            "make": { "type": "string" }, "model": { "type": "string" },
+            "bodyStyle": { "type": "string" }, "fuel": { "type": "string", "enum": ["Gasoline", "Hybrid", "Electric", "Diesel"] },
+            "priceMin": { "type": "integer" }, "priceMax": { "type": "integer" },
+            "mileageMax": { "type": "integer" }, "color": { "type": "string" },
+            "limit": { "type": "integer", "default": 5, "maximum": 10 }
+          }
+        } } } },
+        "responses": { "200": { "description": "Inventory results", "content": { "application/json": { "schema": { "type": "object", "properties": { "results": { "type": "array", "items": { "$ref": "#/components/schemas/InventoryMatch" } }, "totalCount": { "type": "integer" } } } } } } }
+      }
+    },
+
+    "/honda/finance-offers": {
+      "get": {
+        "tags": ["honda"], "operationId": "honda_get_current_finance_offers",
+        "summary": "Current Honda Financial Services offers",
+        "responses": { "200": { "description": "Offers", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/HondaOffers" } } } } }
+      }
+    },
+
+    "/salescal/slots/search": {
+      "post": {
+        "tags": ["salescal"], "operationId": "salescal_search_slots",
+        "summary": "Search available test-drive / sales appointment slots (next 72 hours)",
+        "requestBody": { "required": false, "content": { "application/json": { "schema": {
+          "type": "object",
+          "properties": { "preferredWindow": { "type": "string", "enum": ["morning", "afternoon", "any"], "default": "any" } }
+        } } } },
+        "responses": { "200": { "description": "Slots", "content": { "application/json": { "schema": { "type": "object", "properties": { "slots": { "type": "array", "items": { "$ref": "#/components/schemas/SalesSlot" } } } } } } } }
+      }
+    },
+
+    "/salescal/appointments": {
+      "post": {
+        "tags": ["salescal"], "operationId": "salescal_book_appointment",
+        "summary": "Book a sales / test-drive appointment",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object",
+          "properties": {
+            "customerId": { "type": "string", "nullable": true },
+            "customerName": { "type": "string" },
+            "customerPhone": { "type": "string" },
+            "slotId": { "type": "string" },
+            "vehiclesOfInterest": { "type": "array", "items": { "type": "string", "description": "stock numbers or VINs" } },
+            "salesRepId": { "type": "string" }
+          }
+        } } } },
+        "responses": { "200": { "description": "Appointment", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SalesAppt" } } } } }
+      }
+    },
+
+    "/routing/sales-rep": {
+      "post": {
+        "tags": ["routing"], "operationId": "sales_routing_assign",
+        "summary": "Assign a salesperson to a lead",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object",
+          "properties": {
+            "leadId": { "type": "string" },
+            "wantsProfile": { "$ref": "#/components/schemas/WantsProfile" },
+            "languagePreference": { "type": "string", "enum": ["en", "es"] },
+            "hotLead": { "type": "boolean", "default": false }
+          }
+        } } } },
+        "responses": { "200": { "description": "Assigned rep", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AssignedRep" } } } } }
+      }
+    },
+
+    "/bdc/tasks/cross-sell": {
+      "post": {
+        "tags": ["bdc"], "operationId": "bdc_create_cross_sell_task",
+        "summary": "Create a cross-sell task for the BDC",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object",
+          "properties": {
+            "leadId": { "type": "string" },
+            "customerName": { "type": "string" },
+            "vehicleOfInterest": { "type": "string" },
+            "dueAt": { "type": "string", "format": "date-time" },
+            "priority": { "type": "string", "enum": ["low", "normal", "high"], "default": "normal" }
+          }
+        } } } },
+        "responses": { "200": { "description": "Task", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Task" } } } } }
+      }
+    },
+
+    "/twilio/sms": {
+      "post": {
+        "tags": ["messaging"], "operationId": "twilio_send_sms_confirmation",
+        "summary": "Send an SMS message",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object", "required": ["to", "body"],
+          "properties": {
+            "to": { "type": "string", "example": "+14045550142" },
+            "body": { "type": "string" },
+            "mediaUrls": { "type": "array", "items": { "type": "string", "format": "uri" } }
+          }
+        } } } },
+        "responses": { "200": { "description": "Queued", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/SmsResult" } } } } }
+      }
+    },
+
+    "/slack/dm": {
+      "post": {
+        "tags": ["messaging"], "operationId": "slack_send_dm",
+        "summary": "Send a Slack DM (e.g., to alert a salesperson or UCM)",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": {
+          "type": "object",
+          "properties": {
+            "recipientHandle": { "type": "string", "example": "@d.aliyah" },
+            "message": { "type": "string" },
+            "leadId": { "type": "string" }
+          }
+        } } } },
+        "responses": { "200": { "description": "Delivered", "content": { "application/json": { "schema": { "type": "object", "properties": { "ok": { "type": "boolean" }, "id": { "type": "string" }, "deliveredAt": { "type": "string", "format": "date-time" } } } } } } }
+      }
+    }
+  },
+
+  "components": {
+    "parameters": {
+      "LeadId": { "name": "leadId", "in": "path", "required": true, "schema": { "type": "string", "example": "LED-A1B2C3D4" } },
+      "ApptId": { "name": "apptId", "in": "path", "required": true, "schema": { "type": "string", "example": "APT-A1B2C3D4" } }
+    },
+
+    "schemas": {
+
+      "Health": {
+        "type": "object",
+        "properties": {
+          "ok": { "type": "boolean" }, "service": { "type": "string" },
+          "uptimeSec": { "type": "integer" }, "now": { "type": "string", "format": "date-time" }
+        }
+      },
+
+      "Vehicle": {
+        "type": "object",
+        "properties": {
+          "vin": { "type": "string" }, "year": { "type": "integer" },
+          "make": { "type": "string" }, "model": { "type": "string" }, "trim": { "type": "string" },
+          "bodyStyle": { "type": "string" }, "fuel": { "type": "string", "enum": ["Gasoline","Hybrid","Electric","Diesel"] },
+          "mileage": { "type": "integer" }, "color": { "type": "string" }, "licensePlate": { "type": "string" }
+        }
+      },
+
+      "Customer": {
+        "type": "object",
+        "properties": {
+          "customerId": { "type": "string" }, "firstName": { "type": "string" }, "lastName": { "type": "string" },
+          "phone": { "type": "string" }, "email": { "type": "string", "nullable": true },
+          "zip": { "type": "string" }, "tags": { "type": "array", "items": { "type": "string" } },
+          "assignedAdvisorId": { "type": "string" }, "primaryLanguage": { "type": "string" }, "smsConsent": { "type": "boolean" }
+        }
+      },
+
+      "CustomerLookup": {
+        "type": "object",
+        "properties": {
+          "found": { "type": "boolean" },
+          "customer": { "$ref": "#/components/schemas/Customer" },
+          "vehiclesOnFile": { "type": "array", "items": { "$ref": "#/components/schemas/Vehicle" } },
+          "lastVisit": { "type": "object", "properties": { "date": { "type": "string", "format": "date" }, "type": { "type": "string", "enum": ["Service","Sales"] } } }
+        }
+      },
+
+      "WantsProfile": {
+        "type": "object",
+        "properties": {
+          "bodyStyle": { "type": "string" }, "fuel": { "type": "string" },
+          "budget": { "type": "object", "properties": { "min": { "type": "integer" }, "max": { "type": "integer" } } },
+          "mustHaves": { "type": "array", "items": { "type": "string" } },
+          "niceToHaves": { "type": "array", "items": { "type": "string" } },
+          "newOrUsed": { "type": "string", "enum": ["new", "used", "either"] },
+          "timeframe": { "type": "string", "example": "this weekend" }
+        }
+      },
+
+      "LeadUpsert": {
+        "type": "object",
+        "properties": {
+          "leadId": { "type": "string", "nullable": true },
+          "firstName": { "type": "string" }, "lastName": { "type": "string" },
+          "phone": { "type": "string" }, "email": { "type": "string" }, "zip": { "type": "string" },
+          "smsConsent": { "type": "boolean" },
+          "source": { "type": "string", "default": "voice" },
+          "interest": { "type": "string" },
+          "wantsProfile": { "$ref": "#/components/schemas/WantsProfile" },
+          "status": { "type": "string", "enum": ["new", "qualifying", "appointment", "closed"] },
+          "tags": { "type": "array", "items": { "type": "string" } }
+        }
+      },
+
+      "Lead": {
+        "allOf": [
+          { "$ref": "#/components/schemas/LeadUpsert" },
+          { "type": "object", "properties": {
+            "leadId": { "type": "string" },
+            "createdAt": { "type": "string", "format": "date-time" },
+            "updatedAt": { "type": "string", "format": "date-time" },
+            "qualificationScore": { "$ref": "#/components/schemas/Qualification" }
+          } }
+        ]
+      },
+
+      "CallSummaryEntry": {
+        "type": "object",
+        "properties": {
+          "leadId": { "type": "string" }, "summary": { "type": "string" },
+          "durationSec": { "type": "integer", "nullable": true }, "outcome": { "type": "string", "nullable": true },
+          "ts": { "type": "string", "format": "date-time" }
+        }
+      },
+
+      "NoteEntry": {
+        "type": "object",
+        "properties": {
+          "leadId": { "type": "string" }, "note": { "type": "string" },
+          "author": { "type": "string" }, "ts": { "type": "string", "format": "date-time" }
+        }
+      },
+
+      "NotificationEntry": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" }, "leadId": { "type": "string" },
+          "recipientRole": { "type": "string" }, "recipientId": { "type": "string", "nullable": true },
+          "message": { "type": "string" }, "urgency": { "type": "string" },
+          "ts": { "type": "string", "format": "date-time" }
+        }
+      },
+
+      "InventoryAlert": {
+        "type": "object",
+        "properties": {
+          "alertId": { "type": "string" }, "leadId": { "type": "string" },
+          "criteria": { "type": "object", "additionalProperties": true },
+          "channel": { "type": "string", "enum": ["sms", "email"] },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "status": { "type": "string", "enum": ["active", "paused", "expired"] }
+        }
+      },
+
+      "Qualification": {
+        "type": "object",
+        "properties": {
+          "leadId": { "type": "string" }, "score": { "type": "integer" },
+          "segment": { "type": "string", "enum": ["Hot","Warm","Cool"] },
+          "reasons": { "type": "array", "items": { "type": "string" } },
+          "ts": { "type": "string", "format": "date-time" }
+        }
+      },
+
+      "RecommendedServices": {
+        "type": "object",
+        "properties": {
+          "vin": { "type": "string" }, "currentMileage": { "type": "integer" },
+          "nextServiceMileage": { "type": "integer" },
+          "recommendedPackage": { "type": "object", "properties": {
+            "milestone": { "type": "string" },
+            "services": { "type": "array", "items": { "type": "string" } },
+            "estimatedHours": { "type": "number" },
+            "estimatedTotalDollars": { "type": "integer" }
+          } },
+          "recallsOpen": { "type": "array", "items": { "type": "object", "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "priority": { "type": "string" } } } }
+        }
+      },
+
+      "ServiceSlot": {
+        "type": "object",
+        "properties": {
+          "slotId": { "type": "string" }, "date": { "type": "string", "format": "date" }, "time": { "type": "string", "example": "10:00" },
+          "advisorId": { "type": "string" }, "advisorName": { "type": "string" },
+          "durationMinutes": { "type": "integer" }, "serviceType": { "type": "string" }
+        }
+      },
+
+      "ServiceApptCreate": {
+        "type": "object", "required": ["vin"],
+        "properties": {
+          "vin": { "type": "string" }, "customerId": { "type": "string", "nullable": true },
+          "slotId": { "type": "string" }, "advisorId": { "type": "string" },
+          "services": { "type": "array", "items": { "type": "string" } },
+          "customerName": { "type": "string" }, "customerPhone": { "type": "string" },
+          "requestLoaner": { "type": "boolean", "default": false },
+          "addOnAppraisal": { "type": "boolean", "default": false }
+        }
+      },
+
+      "ServiceAppt": {
+        "type": "object",
+        "properties": {
+          "apptId": { "type": "string" }, "vin": { "type": "string" },
+          "customerId": { "type": "string", "nullable": true }, "slotId": { "type": "string", "nullable": true },
+          "advisorId": { "type": "string" }, "services": { "type": "array", "items": { "type": "string" } },
+          "customerName": { "type": "string", "nullable": true }, "customerPhone": { "type": "string", "nullable": true },
+          "requestLoaner": { "type": "boolean" }, "loanerStatus": { "type": "string", "enum": ["not-requested", "reserved", "unavailable"] },
+          "addOnAppraisal": { "type": "boolean" },
+          "status": { "type": "string", "enum": ["confirmed", "cancelled", "rescheduled"] },
+          "createdAt": { "type": "string", "format": "date-time" }, "estimatedCheckIn": { "type": "string" }
+        }
+      },
+
+      "LoanerResult": {
+        "type": "object",
+        "properties": {
+          "apptId": { "type": "string" }, "loanerStatus": { "type": "string", "enum": ["reserved", "unavailable"] },
+          "loanerVehicle": { "type": "object", "nullable": true, "properties": { "class": { "type": "string" }, "make": { "type": "string" }, "model": { "type": "string" }, "reservationId": { "type": "string" } } }
+        }
+      },
+
+      "AppraisalSlot": {
+        "type": "object",
+        "properties": {
+          "apprId": { "type": "string" }, "vin": { "type": "string" },
+          "customerId": { "type": "string", "nullable": true }, "customerName": { "type": "string", "nullable": true }, "customerPhone": { "type": "string", "nullable": true },
+          "date": { "type": "string", "format": "date" }, "time": { "type": "string" },
+          "advisorId": { "type": "string" }, "durationMinutes": { "type": "integer" },
+          "status": { "type": "string", "enum": ["confirmed", "cancelled"] },
+          "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+
+      "AcquireScore": {
+        "type": "object",
+        "properties": {
+          "vin": { "type": "string" },
+          "vehicle": { "type": "object", "properties": { "year": { "type": "integer" }, "make": { "type": "string" }, "model": { "type": "string" }, "trim": { "type": "string" }, "mileage": { "type": "integer" } } },
+          "verdict": { "type": "string", "enum": ["hot", "warm", "pass", "wholesale_flip"] },
+          "suggestedOffer": { "type": "integer" },
+          "predictedGrossDollars": { "type": "integer" },
+          "predictedDaysToSell": { "type": "integer" },
+          "confidence": { "type": "number" }
+        }
+      },
+
+      "LiveMarket": {
+        "type": "object",
+        "properties": {
+          "make": { "type": "string" }, "model": { "type": "string" }, "trim": { "type": "string" }, "zip": { "type": "string" },
+          "daysSupply": { "type": "integer" }, "demandRatio": { "type": "number" },
+          "avgRetailPrice": { "type": "integer" },
+          "profitTimeScore": { "type": "string", "enum": ["Bronze", "Silver", "Gold", "Platinum"] }
+        }
+      },
+
+      "ProvisionGaps": {
+        "type": "object",
+        "properties": {
+          "rooftopId": { "type": "string" }, "generatedAt": { "type": "string", "format": "date-time" },
+          "gaps": { "type": "array", "items": { "type": "object", "properties": {
+            "rank": { "type": "integer" }, "vehicle": { "type": "string" },
+            "inStockCount": { "type": "integer" }, "idealStock": { "type": "integer" },
+            "priority": { "type": "string", "enum": ["P1", "P2", "P3"] }
+          } } }
+        }
+      },
+
+      "InventoryMatch": {
+        "type": "object",
+        "properties": {
+          "stockNumber": { "type": "string" }, "vin": { "type": "string" },
+          "year": { "type": "integer" }, "make": { "type": "string" }, "model": { "type": "string" }, "trim": { "type": "string" },
+          "color": { "type": "string" }, "mileage": { "type": "integer" },
+          "fuel": { "type": "string" }, "bodyStyle": { "type": "string" },
+          "price": { "type": "integer" }, "vdpUrl": { "type": "string", "format": "uri" },
+          "matchScore": { "type": "number" }
+        }
+      },
+
+      "ICOResult": {
+        "type": "object",
+        "properties": {
+          "vin": { "type": "string" }, "eligible": { "type": "boolean" },
+          "reason": { "type": "string" },
+          "offerDollars": { "type": "integer" },
+          "expiresAt": { "type": "string", "format": "date-time" },
+          "offerNumber": { "type": "string" },
+          "rangeLow": { "type": "integer" }, "rangeHigh": { "type": "integer" },
+          "conditionAssumed": { "type": "string" }, "mileageAssumed": { "type": "integer" }, "zip": { "type": "string" }
+        }
+      },
+
+      "MMRResult": {
+        "type": "object",
+        "properties": {
+          "vin": { "type": "string" }, "mmrDollars": { "type": "integer" },
+          "varianceDollars": { "type": "integer" }, "comparableSales30d": { "type": "integer" },
+          "radiusMiles": { "type": "integer" }, "conditionTier": { "type": "string" }
+        }
+      },
+
+      "PayoffResult": {
+        "type": "object",
+        "properties": {
+          "vin": { "type": "string" }, "lienholder": { "type": "string" },
+          "lastFourLoan": { "type": "string" }, "payoffDollars": { "type": "integer" },
+          "goodThroughDate": { "type": "string", "format": "date" },
+          "perDiemInterestDollars": { "type": "number" }
+        }
+      },
+
+      "HondaOffers": {
+        "type": "object",
+        "properties": {
+          "offers": { "type": "array", "items": { "type": "object", "properties": { "model": { "type": "string" }, "offer": { "type": "string" }, "expires": { "type": "string", "format": "date" }, "restrictions": { "type": "string" } } } },
+          "fetchedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+
+      "SalesSlot": {
+        "type": "object",
+        "properties": {
+          "slotId": { "type": "string" }, "date": { "type": "string", "format": "date" },
+          "time": { "type": "string" }, "durationMinutes": { "type": "integer" }
+        }
+      },
+
+      "SalesAppt": {
+        "type": "object",
+        "properties": {
+          "apptId": { "type": "string" }, "customerId": { "type": "string", "nullable": true },
+          "customerName": { "type": "string", "nullable": true }, "customerPhone": { "type": "string", "nullable": true },
+          "slotId": { "type": "string", "nullable": true },
+          "vehiclesOfInterest": { "type": "array", "items": { "type": "string" } },
+          "salesRepId": { "type": "string" }, "type": { "type": "string", "example": "test-drive" },
+          "status": { "type": "string" }, "createdAt": { "type": "string", "format": "date-time" },
+          "locationAddress": { "type": "string" }
+        }
+      },
+
+      "AssignedRep": {
+        "type": "object",
+        "properties": {
+          "assignedRep": { "type": "object", "properties": {
+            "id": { "type": "string" }, "name": { "type": "string" },
+            "specialties": { "type": "array", "items": { "type": "string" } },
+            "language": { "type": "array", "items": { "type": "string" } },
+            "senior": { "type": "boolean" }, "active": { "type": "boolean" }
+          } },
+          "rationale": { "type": "string" }
+        }
+      },
+
+      "Task": {
+        "type": "object",
+        "properties": {
+          "taskId": { "type": "string" }, "leadId": { "type": "string", "nullable": true },
+          "customerName": { "type": "string", "nullable": true }, "vehicleOfInterest": { "type": "string", "nullable": true },
+          "dueAt": { "type": "string", "format": "date-time" },
+          "priority": { "type": "string", "enum": ["low", "normal", "high"] },
+          "status": { "type": "string", "enum": ["open", "in_progress", "done"] },
+          "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+
+      "SmsResult": {
+        "type": "object",
+        "properties": {
+          "messageSid": { "type": "string" }, "to": { "type": "string" },
+          "status": { "type": "string", "enum": ["queued", "sent", "delivered", "failed"] },
+          "numSegments": { "type": "integer" }, "ts": { "type": "string", "format": "date-time" }
+        }
+      }
+    }
+  }
+}
